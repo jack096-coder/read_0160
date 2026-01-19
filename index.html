@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>高中閱卷系統 V7 - 修正完善版</title>
+    <script async src="https://docs.opencv.org/4.5.2/opencv.js" onload="onOpenCvReady();"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    
+    <style>
+        body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; padding: 20px; background-color: #f0f2f5; color: #333; }
+        .container { max-width: 1400px; margin: 0 auto; background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+        
+        /* 狀態列 */
+        .status-bar { padding: 12px; margin-bottom: 20px; border-radius: 8px; text-align: center; font-weight: 600; }
+        .status-loading { background: #fffbea; color: #b7791f; border: 1px solid #fce96a; }
+        .status-ready { background: #c6f6d5; color: #276749; border: 1px solid #9ae6b4; }
+
+        .layout { display: flex; gap: 20px; }
+        .sidebar { flex: 1; min-width: 420px; display: flex; flex-direction: column; gap: 15px; }
+        .main-view { flex: 1.5; border-left: 2px solid #edf2f7; padding-left: 20px; display:flex; flex-direction:column; align-items:center;}
+
+        .card { background: #f7fafc; padding: 15px; border-radius: 10px; border: 2px dashed #cbd5e0; }
+        .card h4 { margin-top: 0; color: #2d3748; border-bottom: 2px solid #e2e8f0; padding-bottom: 5px; }
+
+        /* 按鈕樣式優化 */
+        .btn { padding: 8px 16px; border-radius: 6px; cursor: pointer; border: none; font-weight: 600; transition: all 0.2s ease; margin-right: 5px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .btn:hover { transform: translateY(-2px); box-shadow: 0 4px 6px rgba(0,0,0,0.15); filter: brightness(110%); }
+        .btn:active { transform: translateY(0); }
+        .btn:disabled { background-color: #ccc !important; cursor: not-allowed; transform: none; box-shadow: none; }
+        
+        .btn-blue { background: #3182ce; color: white; }
+        .btn-green { background: #38a169; color: white; }
+        .btn-purple { background: #805ad5; color: white; }
+        .btn-orange { background: #dd6b20; color: white; }
+        
+        .slider-container { background: #ebf8ff; padding: 10px; border-radius: 8px; border: 1px solid #bee3f8; }
+        
+        table { width: 100%; border-collapse: collapse; background: white; margin-top: 10px; font-size: 0.9em; }
+        th, td { border: 1px solid #e2e8f0; padding: 4px 8px; text-align: center; }
+        th { background: #edf2f7; color: #4a5568; }
+        tr.highlight-row { background-color: #fff5f5; }
+
+        .hidden { display: none !important; }
+        input[type="number"] { width: 60px; padding: 4px; border: 1px solid #ccc; border-radius: 4px; }
+        
+        .score-setting-row { display: flex; gap: 10px; align-items: center; margin-bottom: 5px; padding: 5px; background: #fff; border: 1px solid #ddd; border-radius: 5px; }
+        
+        /* 頁籤樣式 */
+        .tabs { display: flex; margin-bottom: 15px; border-bottom: 2px solid #e2e8f0; }
+        .tab { padding: 10px 20px; cursor: pointer; font-weight: bold; color: #718096; }
+        .tab.active { color: #3182ce; border-bottom: 2px solid #3182ce; margin-bottom: -2px; }
+
+        .progress-bar { width: 100%; height: 20px; background-color: #e2e8f0; border-radius: 10px; overflow: hidden; margin-top: 10px; display: none; }
+        .progress-fill { height: 100%; background-color: #48bb78; width: 0%; transition: width 0.3s; }
+
+        /* Modal 彈窗樣式 */
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; overflow: auto; background-color: rgba(0,0,0,0.8); }
+        .modal-content { background-color: #fefefe; margin: 2% auto; padding: 20px; border: 1px solid #888; width: 90%; max-width: 1000px; border-radius: 10px; position: relative; }
+        .close-modal { color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer; }
+        .close-modal:hover { color: black; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2 style="text-align: center;">高中閱卷系統 V7 (完整修正版)</h2>
+    <div id="statusBox" class="status-bar status-loading">🚀 初始化引擎中...</div>
+
+    <div class="tabs">
+        <div class="tab active" onclick="switchTab('setup')">1. 設定與標準答案</div>
+        <div class="tab" onclick="switchTab('batch')">2. 批次閱卷</div>
+        <div class="tab" onclick="switchTab('report')">3. 成績與分析</div>
+    </div>
+
+    <div id="page-setup" class="layout">
+        <div class="sidebar">
+            <div class="card">
+                <h4>1-1. 載入卡片配置 (JSON)</h4>
+                <input type="file" id="jsonInput" accept=".json" style="width:100%">
+            </div>
+
+            <div class="card">
+                <h4>1-2. 建立新考試</h4>
+                <div style="display:flex; gap:5px;">
+                    <input type="text" id="examNameInput" placeholder="輸入考試名稱 (例: 第一次段考)" style="flex:1; padding:8px;">
+                    <button class="btn btn-blue" onclick="confirmExamName()">確定名稱</button>
+                </div>
+                <div id="examNameDisplay" style="margin-top:5px; color:#276749; font-weight:bold; display:none;"></div>
+            </div>
+
+            <div id="std-section" class="card hidden">
+                <h4>1-3. 設定標準答案</h4>
+                <label>匯入標準答案卡圖檔：</label>
+                <input type="file" id="stdImageInput" accept="image/*" style="width:100%">
+                
+                <div class="slider-container" style="margin-top:10px;">
+                    <div style="display:flex; justify-content:space-between;">
+                        <span>靈敏度 (標準答案)</span>
+                        <span id="stdThreshVal">140</span>
+                    </div>
+                    <input type="range" id="stdSensitivity" min="50" max="230" value="140" style="width:100%">
+                </div>
+
+                <div style="margin-top:10px; max-height: 200px; overflow-y: auto;">
+                    <table>
+                        <thead><tr><th>題號</th><th>偵測答案</th><th>人工修正</th></tr></thead>
+                        <tbody id="stdTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div id="score-section" class="card hidden">
+                <h4>1-4. 配分設定</h4>
+                <div id="scoreConfigList">
+                    </div>
+                <button class="btn btn-green" style="width:100%; margin-top:5px;" onclick="addScoreRule()">+ 新增題組規則</button>
+                <hr>
+                <button class="btn btn-purple" style="width:100%" onclick="saveStandardAndConfig()">💾 儲存標準答案與配分</button>
+            </div>
+        </div>
+        <div class="main-view">
+            <h4>標準答案預覽 (紅點=系統判讀)</h4>
+            <canvas id="stdCanvas" style="max-width:100%; border:1px solid #ddd;"></canvas>
+        </div>
+    </div>
+
+    <div id="page-batch" class="layout hidden">
+        <div class="sidebar">
+            <div class="card">
+                <h4>2-1. 批次上傳學生考卷</h4>
+                <p>請確認已完成「標準答案」設定。</p>
+                <input type="file" id="batchFilesInput" accept="image/*" multiple style="width:100%">
+                <div style="margin-top:10px;">
+                    <label>學生填答靈敏度：</label> <span id="batchThreshVal">140</span>
+                    <input type="range" id="batchSensitivity" min="50" max="230" value="140" style="width:100%">
+                </div>
+                <button class="btn btn-orange" style="width:100%; margin-top:15px;" onclick="startBatchProcessing()">▶ 開始批次閱卷</button>
+            </div>
+            
+            <div class="card">
+                <h4>進度狀態</h4>
+                <div class="progress-bar" id="progressBar"><div class="progress-fill" id="progressFill"></div></div>
+                <p id="progressText" style="text-align:center; margin-top:5px;">準備就緒</p>
+                <div id="batchLog" style="height: 200px; overflow-y: auto; background:#fff; border:1px solid #ccc; padding:5px; font-size:0.85em;"></div>
+            </div>
+             <button class="btn btn-blue" onclick="downloadResultImages()" id="dlImagesBtn" disabled style="width:100%">⬇ 下載改好的圖檔 (ZIP)</button>
+        </div>
+        <div class="main-view">
+            <h4>最新處理預覽</h4>
+            <canvas id="batchCanvas" style="max-width:100%; border:1px solid #ddd;"></canvas>
+        </div>
+    </div>
+
+    <div id="page-report" class="layout hidden">
+        <div class="sidebar">
+            <div class="card">
+                <h4>3-1. 匯出資料</h4>
+                <button class="btn btn-green" onclick="exportExcel()" style="width:100%; margin-bottom:10px;">📊 匯出 Excel 成績單</button>
+            </div>
+            <div class="card">
+                <h4>3-2. 試題分析</h4>
+                <div style="height: 500px; overflow-y: auto;">
+                    <table id="analysisTable">
+                        <thead>
+                            <tr>
+                                <th>題號</th>
+                                <th>正確答</th>
+                                <th>正確率</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="main-view">
+            <h4>成績列表</h4>
+            <div style="height: 600px; overflow-y: auto; width:100%">
+                <table id="scoreTable">
+                    <thead>
+                        <tr>
+                            <th>班級</th>
+                            <th>座號</th>
+                            <th>姓名</th>
+                            <th>總分</th>
+                            <th>詳情</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="detailModal" class="modal">
+    <div class="modal-content">
+        <span class="close-modal" onclick="closeModal()">&times;</span>
+        <h3 id="modalTitle" style="text-align:center;"></h3>
+        <div style="text-align:center;">
+            <img id="modalImg" style="max-width:100%; border:1px solid #ccc;">
+        </div>
+        <div id="modalScoreDetail" style="margin-top:10px; padding:10px; background:#f0f0f0;"></div>
+    </div>
+</div>
+
+<canvas id="processCanvas" class="hidden"></canvas>
+
+<script>
+// --- 資料庫與設定 ---
+const STUDENT_DB = [
+  {"班級": "一年12班", "座號": 1, "姓名": "尤可晴"}, {"班級": "一年12班", "座號": 2, "姓名": "王芓茜"}, {"班級": "一年12班", "座號": 3, "姓名": "呂姸彤"},
+  {"班級": "一年12班", "座號": 4, "姓名": "林芷薇"}, {"班級": "一年12班", "座號": 5, "姓名": "姚妤潔"}, {"班級": "一年12班", "座號": 6, "姓名": "洪慧恩"},
+  {"班級": "一年12班", "座號": 7, "姓名": "徐子媛"}, {"班級": "一年12班", "座號": 8, "姓名": "翁愷漪"}, {"班級": "一年12班", "座號": 9, "姓名": "陳禹孜"},
+  {"班級": "一年12班", "座號": 10, "姓名": "陳羿璇"}, {"班級": "一年12班", "座號": 11, "姓名": "陸妍寧"}, {"班級": "一年12班", "座號": 12, "姓名": "賀名蕾"},
+  {"班級": "一年12班", "座號": 13, "姓名": "黃佳宜"}, {"班級": "一年12班", "座號": 14, "姓名": "黃馨嬅"}, {"班級": "一年12班", "座號": 15, "姓名": "楊欣"},
+  {"班級": "一年12班", "座號": 16, "姓名": "趙敬慈"}, {"班級": "一年12班", "座號": 17, "姓名": "賴榆涵"}, {"班級": "一年12班", "座號": 18, "姓名": "蘇芸巧"},
+  {"班級": "一年12班", "座號": 19, "姓名": "吳旻鴻"}, {"班級": "一年12班", "座號": 20, "姓名": "吳祐廷"}, {"班級": "一年12班", "座號": 21, "姓名": "邵聖也"},
+  {"班級": "一年12班", "座號": 22, "姓名": "侯偉洺"}, {"班級": "一年12班", "座號": 23, "姓名": "施承勳"}, {"班級": "一年12班", "座號": 24, "姓名": "莊詠荃"},
+  {"班級": "一年12班", "座號": 25, "姓名": "許峻豪"}, {"班級": "一年12班", "座號": 26, "姓名": "郭丞恩"}, {"班級": "一年12班", "座號": 27, "姓名": "陳柏碩"},
+  {"班級": "一年12班", "座號": 28, "姓名": "曾昱惟"}, {"班級": "一年12班", "座號": 29, "姓名": "黃光玄"}, {"班級": "一年12班", "座號": 30, "姓名": "黃廉鈞"},
+  {"班級": "一年12班", "座號": 31, "姓名": "標一辰"}, {"班級": "一年12班", "座號": 32, "姓名": "羅浡玹"}, {"班級": "一年12班", "座號": 33, "姓名": "蘇宥楷"},
+  {"班級": "一年12班", "座號": 34, "姓名": "蘇暐喆"},
+  {"班級": "一年13班", "座號": 1, "姓名": "于庭臻"}, {"班級": "一年13班", "座號": 2, "姓名": "任恩潔"}, {"班級": "一年13班", "座號": 3, "姓名": "李婕瑜"},
+  {"班級": "一年13班", "座號": 4, "姓名": "李詠心"}, {"班級": "一年13班", "座號": 5, "姓名": "林欣語"}, {"班級": "一年13班", "座號": 6, "姓名": "林湘綺"},
+  {"班級": "一年13班", "座號": 7, "姓名": "胡智媖"}, {"班級": "一年13班", "座號": 8, "姓名": "梁丞妤"}, {"班級": "一年13班", "座號": 9, "姓名": "莊茜羽"},
+  {"班級": "一年13班", "座號": 10, "姓名": "許文薰"}, {"班級": "一年13班", "座號": 11, "姓名": "許曦云"}, {"班級": "一年13班", "座號": 12, "姓名": "陳芷喬"},
+  {"班級": "一年13班", "座號": 13, "姓名": "曾慧潔"}, {"班級": "一年13班", "座號": 14, "姓名": "劉於嘉"}, {"班級": "一年13班", "座號": 15, "姓名": "潘宥瑄"},
+  {"班級": "一年13班", "座號": 16, "姓名": "鄭羽芯"}, {"班級": "一年13班", "座號": 17, "姓名": "鐘苡綺"}, {"班級": "一年13班", "座號": 18, "姓名": "方宇喆"},
+  {"班級": "一年13班", "座號": 19, "姓名": "王聖祐"}, {"班級": "一年13班", "座號": 20, "姓名": "吳晉輔"}, {"班級": "一年13班", "座號": 21, "姓名": "杜承翰"},
+  {"班級": "一年13班", "座號": 22, "姓名": "孫御庭"}, {"班級": "一年13班", "座號": 23, "姓名": "高敬倫"}, {"班級": "一年13班", "座號": 24, "姓名": "莊景翔"},
+  {"班級": "一年13班", "座號": 25, "姓名": "郭鎮葳"}, {"班級": "一年13班", "座號": 26, "姓名": "黄暄予"}, {"班級": "一年13班", "座號": 27, "姓名": "程兆廣"},
+  {"班級": "一年13班", "座號": 28, "姓名": "黃承富"}, {"班級": "一年13班", "座號": 29, "姓名": "黃晨智"}, {"班級": "一年13班", "座號": 30, "姓名": "劉其叡"},
+  {"班級": "一年13班", "座號": 31, "姓名": "歐奕辰"}, {"班級": "一年13班", "座號": 32, "姓名": "鄭仕賢"}, {"班級": "一年13班", "座號": 33, "姓名": "謝竣頤"},
+  {"班級": "一年14班", "座號": 1, "姓名": "王彥婷"}, {"班級": "一年14班", "座號": 2, "姓名": "吳敏菲"}, {"班級": "一年14班", "座號": 3, "姓名": "林品汝"},
+  {"班級": "一年14班", "座號": 4, "姓名": "侯詠馨"}, {"班級": "一年14班", "座號": 5, "姓名": "侯葦晴"}, {"班級": "一年14班", "座號": 6, "姓名": "洪莉晏"},
+  {"班級": "一年14班", "座號": 7, "姓名": "翁甜婕"}, {"班級": "一年14班", "座號": 8, "姓名": "張辰榆"}, {"班級": "一年14班", "座號": 9, "姓名": "張絜閔"},
+  {"班級": "一年14班", "座號": 10, "姓名": "許家瑜"}, {"班級": "一年14班", "座號": 11, "姓名": "郭宜甄"}, {"班級": "一年14班", "座號": 12, "姓名": "葉乃瑄"},
+  {"班級": "一年14班", "座號": 13, "姓名": "趙岑瑄"}, {"班級": "一年14班", "座號": 14, "姓名": "劉庭瑜"}, {"班級": "一年14班", "座號": 15, "姓名": "潘怡岑"},
+  {"班級": "一年14班", "座號": 16, "姓名": "蔡依涵"}, {"班級": "一年14班", "座號": 17, "姓名": "鄭湘諭"}, {"班級": "一年14班", "座號": 18, "姓名": "王辰喆"},
+  {"班級": "一年14班", "座號": 19, "姓名": "仲善亨"}, {"班級": "一年14班", "座號": 20, "姓名": "林文祥"}, {"班級": "一年14班", "座號": 21, "姓名": "林奐全"},
+  {"班級": "一年14班", "座號": 22, "姓名": "林奕騰"}, {"班級": "一年14班", "座號": 23, "姓名": "徐滙亨"}, {"班級": "一年14班", "座號": 24, "姓名": "張宇宬"},
+  {"班級": "一年14班", "座號": 25, "姓名": "梁鈊"}, {"班級": "一年14班", "座號": 26, "姓名": "陳楷崴"}, {"班級": "一年14班", "座號": 27, "姓名": "陳楹皓"},
+  {"班級": "一年14班", "座號": 28, "姓名": "黃彥霖"}, {"班級": "一年14班", "座號": 29, "姓名": "楊定縢"}, {"班級": "一年14班", "座號": 30, "姓名": "楊皓竣"},
+  {"班級": "一年14班", "座號": 31, "姓名": "葉品漢"}, {"班級": "一年14班", "座號": 32, "姓名": "蔡承緯"}, {"班級": "一年14班", "座號": 33, "姓名": "蔡瑋承"},
+  {"班級": "一年14班", "座號": 34, "姓名": "蘇庭頡"},
+  {"班級": "一年15班", "座號": 1, "姓名": "王家芸"}, {"班級": "一年15班", "座號": 2, "姓名": "王睿涵"}, {"班級": "一年15班", "座號": 3, "姓名": "王馨岑"},
+  {"班級": "一年15班", "座號": 4, "姓名": "洪妤恩"}, {"班級": "一年15班", "座號": 5, "姓名": "高靖淇"}, {"班級": "一年15班", "座號": 6, "姓名": "張亦炫"},
+  {"班級": "一年15班", "座號": 7, "姓名": "連乙宸"}, {"班級": "一年15班", "座號": 8, "姓名": "陳姿諭"}, {"班級": "一年15班", "座號": 9, "姓名": "陳映筑"},
+  {"班級": "一年15班", "座號": 10, "姓名": "曾俞涵"}, {"班級": "一年15班", "座號": 11, "姓名": "黃雪秀"}, {"班級": "一年15班", "座號": 12, "姓名": "黃婷汝"},
+  {"班級": "一年15班", "座號": 13, "姓名": "黃歆媛"}, {"班級": "一年15班", "座號": 14, "姓名": "黃聖凌"}, {"班級": "一年15班", "座號": 15, "姓名": "趙涵羽"},
+  {"班級": "一年15班", "座號": 16, "姓名": "劉媺淇"}, {"班級": "一年15班", "座號": 17, "姓名": "蔡忻榆"}, {"班級": "一年15班", "座號": 18, "姓名": "鄭艾馨"},
+  {"班級": "一年15班", "座號": 19, "姓名": "朱淳蒲"}, {"班級": "一年15班", "座號": 20, "姓名": "呂嘉偉"}, {"班級": "一年15班", "座號": 21, "姓名": "李彥熾"},
+  {"班級": "一年15班", "座號": 22, "姓名": "李齊耀"}, {"班級": "一年15班", "座號": 23, "姓名": "林承叡"}, {"班級": "一年15班", "座號": 24, "姓名": "施柏寬"},
+  {"班級": "一年15班", "座號": 25, "姓名": "徐振耀"}, {"班級": "一年15班", "座號": 26, "姓名": "曹熠泊"}, {"班級": "一年15班", "座號": 27, "姓名": "許城翰"},
+  {"班級": "一年15班", "座號": 28, "姓名": "陳彤愷"}, {"班級": "一年15班", "座號": 29, "姓名": "陳瑞龍"}, {"班級": "一年15班", "座號": 30, "姓名": "黃泳齊"},
+  {"班級": "一年15班", "座號": 31, "姓名": "黃詠翊"}, {"班級": "一年15班", "座號": 32, "姓名": "萬力宇"}, {"班級": "一年15班", "座號": 33, "姓名": "蔡宇恩"},
+  {"班級": "一年15班", "座號": 34, "姓名": "賴東華"}
+];
+
+const IDENTITY_GRID = [
+  {id:201,x:300,y:446,r:18,type:"class_ten",val:0}, {id:202,x:354,y:446,r:21,type:"class_ten",val:1},
+  {id:203,x:409,y:445,r:20,type:"class_ten",val:2}, {id:204,x:463,y:445,r:20,type:"class_ten",val:3},
+  {id:205,x:518,y:446,r:19,type:"class_ten",val:4}, {id:206,x:572,y:446,r:21,type:"class_ten",val:5},
+  {id:207,x:626,y:447,r:21,type:"class_ten",val:6}, {id:208,x:680,y:446,r:21,type:"class_ten",val:7},
+  {id:209,x:736,y:446,r:19,type:"class_ten",val:8}, {id:210,x:790,y:446,r:21,type:"class_ten",val:9},
+  
+  {id:211,x:298,y:504,r:20,type:"class_one",val:0}, {id:212,x:353,y:504,r:22,type:"class_one",val:1},
+  {id:213,x:408,y:503,r:21,type:"class_one",val:2}, {id:214,x:463,y:503,r:21,type:"class_one",val:3},
+  {id:215,x:518,y:504,r:18,type:"class_one",val:4}, {id:216,x:571,y:502,r:20,type:"class_one",val:5},
+  {id:217,x:627,y:503,r:21,type:"class_one",val:6}, {id:218,x:681,y:503,r:21,type:"class_one",val:7},
+  {id:219,x:737,y:503,r:20,type:"class_one",val:8}, {id:220,x:789,y:502,r:20,type:"class_one",val:9},
+  
+  {id:221,x:298,y:561,r:20,type:"seat_ten",val:0}, {id:222,x:354,y:561,r:19,type:"seat_ten",val:1},
+  {id:223,x:410,y:560,r:20,type:"seat_ten",val:2}, {id:224,x:463,y:561,r:22,type:"seat_ten",val:3},
+  {id:225,x:519,y:561,r:20,type:"seat_ten",val:4}, {id:226,x:572,y:559,r:20,type:"seat_ten",val:5},
+  {id:227,x:627,y:560,r:21,type:"seat_ten",val:6}, {id:228,x:681,y:560,r:21,type:"seat_ten",val:7},
+  {id:229,x:736,y:560,r:21,type:"seat_ten",val:8}, {id:230,x:790,y:562,r:20,type:"seat_ten",val:9},
+  
+  {id:231,x:300,y:619,r:20,type:"seat_one",val:0}, {id:232,x:354,y:618,r:21,type:"seat_one",val:1},
+  {id:233,x:408,y:617,r:22,type:"seat_one",val:2}, {id:234,x:464,y:619,r:20,type:"seat_one",val:3},
+  {id:235,x:518,y:619,r:20,type:"seat_one",val:4}, {id:236,x:572,y:616,r:20,type:"seat_one",val:5},
+  {id:237,x:628,y:618,r:20,type:"seat_one",val:6}, {id:238,x:680,y:617,r:21,type:"seat_one",val:7},
+  {id:239,x:737,y:618,r:20,type:"seat_one",val:8}, {id:240,x:788,y:617,r:20,type:"seat_one",val:9},
+  
+  {id:241,x:300,y:389,r:21,type:"grade",val:1}, {id:242,x:354,y:387,r:20,type:"grade",val:2},
+  {id:243,x:409,y:387,r:20,type:"grade",val:3}
+];
+
+let configData = null;
+let isCvReady = false;
+let examName = "";
+let standardAnswers = {}; 
+let scoreRules = []; 
+let processedResults = []; 
+let stdMat = null; 
+let zipWriter = new JSZip();
+
+function onOpenCvReady() {
+    isCvReady = true;
+    document.getElementById('statusBox').innerText = "✅ 引擎就緒，請上傳 JSON 配置檔";
+    document.getElementById('statusBox').className = "status-bar status-ready";
+    addScoreRule();
+}
+
+function switchTab(tabName) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.layout').forEach(l => l.classList.add('hidden'));
+    
+    if(tabName === 'setup') {
+        document.querySelector('.tab:nth-child(1)').classList.add('active');
+        document.getElementById('page-setup').classList.remove('hidden');
+    } else if(tabName === 'batch') {
+        document.querySelector('.tab:nth-child(2)').classList.add('active');
+        document.getElementById('page-batch').classList.remove('hidden');
+    } else {
+        document.querySelector('.tab:nth-child(3)').classList.add('active');
+        document.getElementById('page-report').classList.remove('hidden');
+        renderReport();
+    }
+}
+
+// --- 1. 設定與標準答案 ---
+document.getElementById('jsonInput').addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+        try {
+            configData = JSON.parse(evt.target.result);
+            alert("✅ 配置檔載入成功！");
+        } catch(err) { alert("❌ JSON 格式錯誤"); }
+    };
+    reader.readAsText(file);
+});
+
+function confirmExamName() {
+    const name = document.getElementById('examNameInput').value;
+    if(!name) { alert("請輸入考試名稱"); return; }
+    examName = name;
+    
+    const disp = document.getElementById('examNameDisplay');
+    disp.innerText = `已確認考試名稱：${examName}`;
+    disp.style.display = "block";
+    
+    document.getElementById('std-section').classList.remove('hidden');
+    alert(`✅ 考試名稱「${examName}」已確認！請繼續匯入標準答案。`);
+}
+
+document.getElementById('stdImageInput').addEventListener('change', async function(e) {
+    if(!configData) { alert("請先載入 JSON"); return; }
+    const file = e.target.files[0];
+    const status = document.getElementById('statusBox');
+    status.innerText = "正在處理標準答案影像...";
+    status.className = "status-bar status-loading";
+    
+    try {
+        const mat = await processImageGeometry(file); 
+        stdMat = mat.clone();
+        detectStdAnswers(stdMat);
+        
+        document.getElementById('score-section').classList.remove('hidden');
+        status.innerText = "✅ 標準答案設定完成，請設定配分";
+        status.className = "status-bar status-ready";
+        mat.delete();
+    } catch(err) {
+        console.error(err);
+        status.innerText = "❌ 錯誤: " + err.message;
+    }
+});
+
+document.getElementById('stdSensitivity').addEventListener('input', function() {
+    document.getElementById('stdThreshVal').innerText = this.value;
+    if(stdMat) detectStdAnswers(stdMat);
+});
+
+function detectStdAnswers(mat) {
+    const thresh = parseInt(document.getElementById('stdSensitivity').value);
+    const results = scanAnswers(mat, thresh);
+    standardAnswers = results;
+    
+    drawFeedback(mat, document.getElementById('stdCanvas'), results, null);
+    
+    const tbody = document.getElementById('stdTableBody');
+    tbody.innerHTML = "";
+    for(let q=1; q<=40; q++) {
+        const ans = results[q] ? results[q].join("") : "";
+        tbody.innerHTML += `<tr><td>${q}</td><td style="color:${ans?'red':'#ccc'}">${ans||'-'}</td>
+            <td><input type="text" value="${ans}" onchange="manualUpdateStd(${q}, this.value)" style="width:40px"></td></tr>`;
+    }
+}
+
+function manualUpdateStd(q, val) {
+    standardAnswers[q] = val.toUpperCase().split("");
+}
+
+function addScoreRule() {
+    const div = document.createElement('div');
+    div.className = 'score-setting-row';
+    div.innerHTML = `
+        <label>從第</label><input type="number" class="startQ" value="1">
+        <label>到</label><input type="number" class="endQ" value="40">
+        <label>題，</label>
+        <select class="qType">
+            <option value="single">單選 (完全符合)</option>
+            <option value="multi">多選 (各選項獨立給分)</option>
+            <option value="multi-deduct">多選 (答錯選項倒扣)</option>
+        </select>
+        <label>每題</label><input type="number" class="points" value="2.5"><label>分</label>
+        <button class="btn btn-orange" onclick="this.parentElement.remove()">X</button>
+    `;
+    document.getElementById('scoreConfigList').appendChild(div);
+}
+
+function saveStandardAndConfig() {
+    scoreRules = [];
+    document.querySelectorAll('.score-setting-row').forEach(row => {
+        scoreRules.push({
+            start: parseInt(row.querySelector('.startQ').value),
+            end: parseInt(row.querySelector('.endQ').value),
+            type: row.querySelector('.qType').value,
+            points: parseFloat(row.querySelector('.points').value)
+        });
+    });
+    alert("✅ 標準答案與配分規則已儲存！請前往「2. 批次閱卷」頁籤。");
+}
+
+// --- 2. 批次閱卷 (修正圖片存檔問題) ---
+async function startBatchProcessing() {
+    const files = document.getElementById('batchFilesInput').files;
+    if(files.length === 0) { alert("請選擇檔案"); return; }
+    
+    processedResults = [];
+    zipWriter = new JSZip(); // 重置 ZIP
+    const logBox = document.getElementById('batchLog');
+    const thresh = parseInt(document.getElementById('batchSensitivity').value);
+    
+    logBox.innerHTML = "";
+    document.getElementById('progressBar').style.display = "block";
+    document.getElementById('dlImagesBtn').disabled = true;
+
+    for(let i=0; i<files.length; i++) {
+        const file = files[i];
+        logBox.innerHTML += `<div>[${i+1}/${files.length}] 處理中: ${file.name}</div>`;
+        updateProgress((i+1)/files.length * 100);
+        
+        try {
+            // 1. 校正
+            const mat = await processImageGeometry(file);
+            
+            // 2. 身分識別
+            const identity = scanIdentity(mat, thresh);
+            let studentName = "未知";
+            const fullClass = `一年${identity.classTen}${identity.classOne}班`;
+            const seatNum = parseInt(`${identity.seatTen}${identity.seatOne}`);
+            
+            const student = STUDENT_DB.find(s => s.班級 === fullClass && s.座號 === seatNum);
+            if(student) studentName = student.姓名;
+            
+            // 檔名格式: 11201于庭臻.jpg
+            const seatStr = seatNum.toString().padStart(2,'0');
+            const classShort = `${identity.classTen}${identity.classOne}`;
+            const finalFilename = `${classShort}${seatStr}${studentName}.jpg`;
+            
+            // 3. 答案識別
+            const studAns = scanAnswers(mat, thresh);
+            
+            // 4. 計分
+            const scoreData = calculateScore(studAns);
+            
+            // 5. 繪製
+            const canvas = document.getElementById('batchCanvas');
+            drawFeedback(mat, canvas, studAns, standardAnswers);
+            
+            // 6. 關鍵修正：立即將 Canvas 轉為 Base64 並存入 ZIP
+            // 避免被下一次迴圈覆蓋
+            const imgData = canvas.toDataURL("image/jpeg", 0.85);
+            const base64Content = imgData.split(',')[1];
+            
+            zipWriter.file(finalFilename, base64Content, {base64: true});
+            
+            processedResults.push({
+                filename: finalFilename,
+                class: fullClass,
+                seat: seatNum,
+                name: studentName,
+                answers: studAns,
+                totalScore: scoreData.total,
+                detail: scoreData.detail,
+                imgBase64: imgData // 存一份給「詳情」顯示用
+            });
+            
+            mat.delete(); // 釋放記憶體
+            
+        } catch(err) {
+            logBox.innerHTML += `<div style="color:red">錯誤: ${file.name} - ${err.message}</div>`;
+            console.error(err);
+        }
+    }
+    
+    logBox.innerHTML += `<div style="color:green; font-weight:bold;">✅ 全部處理完成！</div>`;
+    document.getElementById('progressText').innerText = "處理完成";
+    document.getElementById('dlImagesBtn').disabled = false;
+    
+    // 自動切換到報表
+    switchTab('report');
+}
+
+// --- 核心演算法 ---
+function processImageGeometry(file) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.src = URL.createObjectURL(file);
+        img.onload = () => {
+            try {
+                const canvas = document.getElementById('processCanvas');
+                const ctx = canvas.getContext('2d');
+                const maxDim = 2000;
+                let s = Math.min(maxDim/img.width, maxDim/img.height, 1);
+                canvas.width = img.width * s;
+                canvas.height = img.height * s;
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                
+                let src = cv.imread(canvas);
+                let gray = new cv.Mat();
+                cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+                cv.threshold(gray, gray, 100, 255, cv.THRESH_BINARY_INV);
+                
+                let contours = new cv.MatVector();
+                let hierarchy = new cv.Mat();
+                cv.findContours(gray, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+                
+                let foundPoints = [];
+                for(let i=0; i<contours.size(); ++i) {
+                    let rect = cv.minAreaRect(contours.get(i));
+                    let area = rect.size.width * rect.size.height;
+                    let ratio = Math.min(rect.size.width/rect.size.height, rect.size.height/rect.size.width);
+                    if(area > 100 && ratio > 0.6) foundPoints.push(rect.center);
+                }
+                
+                if(foundPoints.length < 4) throw new Error("定位點不足");
+                foundPoints.sort((a,b) => a.y - b.y);
+                let top = foundPoints.slice(0,2).sort((a,b) => a.x - b.x);
+                let bot = foundPoints.slice(-2).sort((a,b) => a.x - b.x);
+                
+                let srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, [
+                    top[0].x/s, top[0].y/s, top[1].x/s, top[1].y/s,
+                    bot[0].x/s, bot[0].y/s, bot[1].x/s, bot[1].y/s
+                ]);
+                
+                const getAnchor = (n) => configData.anchors.find(a=>a.name.includes(n));
+                let dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, [
+                    getAnchor("左上").x, getAnchor("左上").y, getAnchor("右上").x, getAnchor("右上").y,
+                    getAnchor("左下").x, getAnchor("左下").y, getAnchor("右下").x, getAnchor("右下").y
+                ]);
+                
+                let M = cv.getPerspectiveTransform(srcPts, dstPts);
+                let maxWidth = Math.max(...configData.anchors.map(a => a.x + a.width)) + 150;
+                let maxHeight = Math.max(...configData.anchors.map(a => a.y + a.height)) + 150;
+                
+                let dst = new cv.Mat();
+                canvas.width = img.width; canvas.height = img.height;
+                ctx.drawImage(img, 0, 0);
+                let fullSrc = cv.imread(canvas);
+                cv.warpPerspective(fullSrc, dst, M, new cv.Size(maxWidth, maxHeight));
+                
+                src.delete(); gray.delete(); contours.delete(); hierarchy.delete();
+                srcPts.delete(); dstPts.delete(); M.delete(); fullSrc.delete();
+                resolve(dst);
+            } catch(e) { reject(e); }
+        };
+    });
+}
+
+function scanAnswers(mat, thresh) {
+    let results = {};
+    for(let q=1; q<=40; q++) results[q] = [];
+    const OPT_LABELS = ['A', 'B', 'C', 'D', 'E'];
+    const limit = Math.min(configData.questions.length, 200);
+
+    for(let i=0; i<limit; i++) {
+        let qData = configData.questions[i];
+        let qNum = Math.floor(i / 5) + 1;
+        let optIdx = i % 5;
+        
+        let rect = new cv.Rect(qData.x - qData.radius, qData.y - qData.radius, qData.radius*2, qData.radius*2);
+        let roi = mat.roi(rect);
+        cv.cvtColor(roi, roi, cv.COLOR_RGBA2GRAY);
+        let mean = cv.mean(roi)[0];
+        roi.delete();
+        
+        if(mean < thresh) results[qNum].push(OPT_LABELS[optIdx]);
+    }
+    return results;
+}
+
+function scanIdentity(mat, thresh) {
+    let data = { classTen: 0, classOne: 0, seatTen: 0, seatOne: 0, grade: 1 };
+    IDENTITY_GRID.forEach(item => {
+        let rect = new cv.Rect(item.x - item.r, item.y - item.r, item.r*2, item.r*2);
+        if(rect.x < 0 || rect.y < 0 || rect.x+rect.width > mat.cols || rect.y+rect.height > mat.rows) return;
+        
+        let roi = mat.roi(rect);
+        cv.cvtColor(roi, roi, cv.COLOR_RGBA2GRAY);
+        let mean = cv.mean(roi)[0];
+        roi.delete();
+        
+        if(mean < thresh) {
+            if(item.type === 'class_ten') data.classTen = item.val;
+            if(item.type === 'class_one') data.classOne = item.val;
+            if(item.type === 'seat_ten') data.seatTen = item.val;
+            if(item.type === 'seat_one') data.seatOne = item.val;
+        }
+    });
+    return data;
+}
+
+function calculateScore(studAns) {
+    let total = 0;
+    let detail = {};
+    
+    for(let q=1; q<=40; q++) {
+        const rule = scoreRules.find(r => q >= r.start && q <= r.end);
+        if(!rule) { detail[q] = 0; continue; }
+        
+        const sA = studAns[q] || [];
+        const stdA = standardAnswers[q] || [];
+        
+        if(rule.type === 'single') {
+            const isCorrect = sA.length === stdA.length && sA.every(v => stdA.includes(v));
+            const pts = isCorrect ? rule.points : 0;
+            total += pts;
+            detail[q] = pts;
+        } 
+        else if(rule.type === 'multi') {
+            // 多選 (選項獨立計分：有錯全錯，全對滿分，部分對依比例)
+            const hasWrong = sA.some(v => !stdA.includes(v));
+            if(hasWrong) {
+                 detail[q] = 0;
+            } else {
+                 const hitCount = sA.filter(v => stdA.includes(v)).length;
+                 const pts = rule.points * (hitCount / Math.max(1, stdA.length));
+                 total += pts;
+                 detail[q] = parseFloat(pts.toFixed(1));
+            }
+        }
+        else if(rule.type === 'multi-deduct') {
+            // 多選 (倒扣機制：得分 = (選對數/總對數)*題分 - 選錯數*(題分/5))
+            // 若未作答則0分，扣分後最低0分
+            if(sA.length === 0) {
+                detail[q] = 0;
+            } else {
+                let correctCount = sA.filter(v => stdA.includes(v)).length;
+                let wrongCount = sA.filter(v => !stdA.includes(v)).length;
+                let totalCorrectOptions = stdA.length;
+                
+                // 基礎得分
+                let rawScore = (correctCount / Math.max(1, totalCorrectOptions)) * rule.points;
+                // 倒扣分 (題分的 1/5)
+                let penalty = wrongCount * (rule.points / 5);
+                
+                let finalScore = Math.max(0, rawScore - penalty);
+                total += finalScore;
+                detail[q] = parseFloat(finalScore.toFixed(1));
+            }
+        }
+    }
+    return { total: parseFloat(total.toFixed(1)), detail };
+}
+
+function drawFeedback(mat, canvas, studAns, stdAns) {
+    cv.imshow(canvas.id, mat);
+    const ctx = canvas.getContext('2d');
+    const OPT_LABELS = ['A', 'B', 'C', 'D', 'E'];
+    
+    for(let i=0; i<Math.min(configData.questions.length, 200); i++) {
+        let qData = configData.questions[i];
+        let qNum = Math.floor(i / 5) + 1;
+        let optIdx = i % 5;
+        let char = OPT_LABELS[optIdx];
+        
+        if(studAns[qNum] && studAns[qNum].includes(char)) {
+            ctx.beginPath();
+            ctx.arc(qData.x, qData.y, qData.radius, 0, 2 * Math.PI);
+            ctx.fillStyle = "rgba(0, 0, 255, 0.6)";
+            ctx.fill();
+        }
+        
+        if(stdAns && stdAns[qNum] && stdAns[qNum].includes(char)) {
+            ctx.beginPath();
+            ctx.rect(qData.x - qData.radius - 2, qData.y - qData.radius - 2, qData.radius*2 + 4, qData.radius*2 + 4);
+            ctx.strokeStyle = "red";
+            ctx.lineWidth = 3;
+            ctx.stroke();
+        }
+    }
+}
+
+// --- 3. 報表與匯出 (修正 Excel 內容不正確) ---
+function renderReport() {
+    const tbody = document.querySelector('#scoreTable tbody');
+    tbody.innerHTML = "";
+    processedResults.forEach((r, idx) => {
+        tbody.innerHTML += `<tr>
+            <td>${r.class}</td><td>${r.seat}</td><td>${r.name}</td>
+            <td style="font-weight:bold; color:#d53f8c">${r.totalScore}</td>
+            <td><button class="btn btn-blue" onclick="showDetail(${idx})">詳情</button></td>
+        </tr>`;
+    });
+    
+    // 正確率分析
+    if(processedResults.length === 0) return;
+    const anaBody = document.querySelector('#analysisTable tbody');
+    anaBody.innerHTML = "";
+    
+    for(let q=1; q<=40; q++) {
+        // 若該題無標準答案，視為無題目，不顯示分析
+        const std = standardAnswers[q] || [];
+        if(std.length === 0) continue; 
+
+        let correctCount = 0;
+        processedResults.forEach(r => {
+            let sStr = (r.answers[q]||[]).sort().join("");
+            let stdStr = std.sort().join("");
+            if(sStr === stdStr) correctCount++;
+        });
+        
+        let rate = Math.round((correctCount / processedResults.length) * 100);
+        
+        // 依照正確率顯示不同顏色 (高綠 低紅)
+        let color = rate > 70 ? '#c6f6d5' : (rate < 40 ? '#fed7d7' : '#fffbea');
+        
+        anaBody.innerHTML += `<tr>
+            <td>${q}</td>
+            <td>${std.join("")}</td>
+            <td><div style="background:${color}; width:${rate}%; min-width:30px; text-align:right; padding-right:5px;">${rate}%</div></td>
+        </tr>`;
+    }
+}
+
+function showDetail(index) {
+    const r = processedResults[index];
+    if(!r) return;
+    document.getElementById('modalTitle').innerText = `${r.class} ${r.seat}號 ${r.name} (總分: ${r.totalScore})`;
+    document.getElementById('modalImg').src = r.imgBase64;
+    document.getElementById('detailModal').style.display = "block";
+    
+    // 顯示詳細得分狀況
+    let html = "<h4>單題得分明細</h4><div style='display:flex; flex-wrap:wrap; gap:5px;'>";
+    for(let q=1; q<=40; q++) {
+        let score = r.detail[q];
+        let color = score > 0 ? "blue" : "red";
+        html += `<span style="border:1px solid #ccc; padding:2px 5px; font-size:0.8em; color:${color}">Q${q}: ${score}</span>`;
+    }
+    html += "</div>";
+    document.getElementById('modalScoreDetail').innerHTML = html;
+}
+
+function closeModal() {
+    document.getElementById('detailModal').style.display = "none";
+}
+window.onclick = function(event) {
+    if (event.target == document.getElementById('detailModal')) {
+        closeModal();
+    }
+}
+
+// 修正 Excel 匯出邏輯：明確對應欄位
+function exportExcel() {
+    if(processedResults.length === 0) { alert("無資料"); return; }
+    
+    // 手動建構資料陣列，確保順序與鍵值正確
+    const exportData = processedResults.map(r => {
+        let row = {};
+        row["班級"] = r.class;
+        row["座號"] = r.seat;
+        row["姓名"] = r.name;
+        row["總分"] = r.totalScore;
+        
+        for(let q=1; q<=40; q++) {
+            row[`Q${q}`] = (r.answers[q] || []).join("");
+        }
+        return row;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "成績單");
+    XLSX.writeFile(wb, `${examName}_成績單.xlsx`);
+}
+
+function downloadResultImages() {
+    zipWriter.generateAsync({type:"blob"}).then(function(content) {
+        saveAs(content, `${examName}_批改圖檔.zip`);
+    });
+}
+
+function updateProgress(percent) {
+    document.getElementById('progressFill').style.width = percent + "%";
+}
+</script>
+</body>
+</html>
